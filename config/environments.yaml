@@ -1,0 +1,17 @@
+# Target: ReqRes (https://reqres.in). One block per environment.
+# Select with --env <name> or TEST_ENV=<name>.
+# BASE_URL / API_KEY environment variables override these values.
+dev:
+  base_url: https://reqres.in
+  timeout: 15
+  max_response_time: 3.0
+
+qa:
+  base_url: https://reqres.in
+  timeout: 15
+  max_response_time: 3.0
+
+stage:
+  base_url: https://reqres.in
+  timeout: 15
+  max_response_time: 3.0

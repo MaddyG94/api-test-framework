@@ -1,0 +1,5 @@
+[
+  {"case_id": "valid_login", "payload": {"email": "eve.holt@reqres.in", "password": "cityslicka"}, "expected_status": 200, "expect_key": "token"},
+  {"case_id": "missing_password", "payload": {"email": "peter@klaven"}, "expected_status": 400, "expect_key": "error", "expected_error": "Missing password"},
+  {"case_id": "missing_email", "payload": {"password": "cityslicka"}, "expected_status": 400, "expect_key": "error"}
+]

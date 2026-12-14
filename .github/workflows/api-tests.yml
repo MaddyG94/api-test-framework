@@ -1,0 +1,47 @@
+name: API Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      env:
+        description: "Environment (dev | qa | stage)"
+        default: "dev"
+      dataset:
+        description: "Data set folder under data/"
+        default: "default"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest          # cloud-hosted runner
+    strategy:
+      fail-fast: false
+      matrix:
+        marker: [smoke, regression]  # each marker runs as its own parallel job
+    env:
+      TEST_ENV: ${{ inputs.env || 'dev' }}
+      DATASET: ${{ inputs.dataset || 'default' }}
+      API_KEY: ${{ secrets.API_KEY }}   # optional ReqRes x-api-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest -m "${{ matrix.marker }}" -n auto --reruns 1
+      - name: Print logs
+        if: always()
+        run: |
+          for f in reports/logs/*.log; do
+            echo "::group::$f"; tail -n 300 "$f"; echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ matrix.marker }}
+          path: reports/
