@@ -1,12 +1,6 @@
 pipeline {
-    // Builds the Dockerfile and runs every stage inside it.
-    // On a cloud agent (EC2 / ECS / Kubernetes / Azure VM) this runs the same way as locally.
-    agent {
-        dockerfile {
-            filename 'Dockerfile'
-            args '-e HOME=/tmp'
-        }
-    }
+    // Runs directly on the Jenkins machine (no Docker). Needs python3 (3.10+) installed.
+    agent any
 
     parameters {
         choice(name: 'ENV', choices: ['dev', 'qa', 'stage'], description: 'Target environment')
@@ -20,8 +14,8 @@ pipeline {
         MARKER   = "${params.MARKER}"
         DATASET  = "${params.DATASET}"
         WORKERS  = "${params.WORKERS}"
-        // Store secrets in Jenkins Credentials, then uncomment:
-        // API_KEY = credentials('reqres-api-key')   // optional ReqRes x-api-key (avoids the per-IP daily limit)
+        PATH     = "/opt/homebrew/bin:/usr/local/bin:${env.PATH}"   // makes Homebrew tools visible on macOS
+        // API_KEY = credentials('reqres-api-key')                  // optional, see step 5
     }
 
     options {
@@ -31,24 +25,35 @@ pipeline {
     }
 
     triggers {
-        cron('H 2 * * *')          // nightly run
-        // pollSCM('H/5 * * * *')  // or use a Git webhook instead
+        cron('H 2 * * *')            // nightly run
+        // pollSCM('H/5 * * * *')    // uncomment to build when new commits appear
     }
 
     stages {
+        stage('Set up Python') {
+            steps {
+                sh '''
+                    python3 -m venv .venv
+                    . .venv/bin/activate
+                    python -m pip install --upgrade pip
+                    python -m pip install -r requirements.txt
+                '''
+            }
+        }
         stage('Run API tests') {
             steps {
-                sh 'pytest -m "$MARKER" -n "$WORKERS" --reruns 1 --reruns-delay 2'
+                sh '''
+                    . .venv/bin/activate
+                    python -m pytest -m "$MARKER" -n "$WORKERS" --reruns 1 --reruns-delay 2
+                '''
             }
         }
     }
 
     post {
         always {
-            // pytest-xdist workers don't stream live logs, so print them here (last 300 lines per file)
             sh 'for f in reports/logs/*.log; do echo "===== $f ====="; tail -n 300 "$f"; done || true'
             junit allowEmptyResults: true, testResults: 'reports/junit.xml'
-            // Allure report (needs the "Allure Jenkins Plugin" + an Allure Commandline tool in Global Tool Configuration)
             allure([
                 includeProperties: false,
                 jdk: '',
@@ -56,7 +61,6 @@ pipeline {
                 reportBuildPolicy: 'ALWAYS',
                 results: [[path: 'reports/allure-results']]
             ])
-            // Needs the "HTML Publisher" plugin
             publishHTML(target: [
                 reportDir: 'reports',
                 reportFiles: 'report.html',
@@ -67,6 +71,5 @@ pipeline {
             ])
             archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
         }
-        // failure { slackSend(color: 'danger', message: "API tests failed: ${env.BUILD_URL}") }
     }
 }
