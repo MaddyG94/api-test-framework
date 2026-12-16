@@ -48,6 +48,14 @@ pipeline {
             // pytest-xdist workers don't stream live logs, so print them here (last 300 lines per file)
             sh 'for f in reports/logs/*.log; do echo "===== $f ====="; tail -n 300 "$f"; done || true'
             junit allowEmptyResults: true, testResults: 'reports/junit.xml'
+            // Allure report (needs the "Allure Jenkins Plugin" + an Allure Commandline tool in Global Tool Configuration)
+            allure([
+                includeProperties: false,
+                jdk: '',
+                properties: [],
+                reportBuildPolicy: 'ALWAYS',
+                results: [[path: 'reports/allure-results']]
+            ])
             // Needs the "HTML Publisher" plugin
             publishHTML(target: [
                 reportDir: 'reports',

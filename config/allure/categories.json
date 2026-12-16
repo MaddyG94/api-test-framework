@@ -1,0 +1,8 @@
+[
+  {"name": "Unexpected status code", "matchedStatuses": ["failed"], "messageRegex": "(?s).*Expected \\d+, got \\d+.*"},
+  {"name": "Response contract / schema mismatch", "matchedStatuses": ["failed"], "messageRegex": "(?s).*Schema validation failed.*"},
+  {"name": "Slow response", "matchedStatuses": ["failed"], "messageRegex": "(?s).*Response took.*"},
+  {"name": "Rate limited (429)", "matchedStatuses": ["failed", "broken"], "messageRegex": "(?s).*429.*"},
+  {"name": "Network / timeout", "matchedStatuses": ["broken"], "messageRegex": "(?s).*(Timeout|ConnectionError|Max retries).*"},
+  {"name": "Test code problems", "matchedStatuses": ["broken"]}
+]

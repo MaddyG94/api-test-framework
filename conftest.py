@@ -1,7 +1,11 @@
+import json
 import logging
 import os
+import platform
+import shutil
 from pathlib import Path
 
+import allure
 import pytest
 
 from config.settings import load_config
@@ -9,7 +13,10 @@ from core.api_client import APIClient
 from services.reqres_services import AuthService, ResourcesService, UsersService
 from utils.data_loader import load_data
 
-LOG_DIR = Path(__file__).parent / "reports" / "logs"
+ROOT = Path(__file__).parent
+LOG_DIR = ROOT / "reports" / "logs"
+ALLURE_DIR = ROOT / "reports" / "allure-results"
+REPORT_NAME = os.getenv("REPORT_NAME", "Madhan.API.TestReport")
 log = logging.getLogger("tests")
 
 # fixture name used in a test  ->  data file inside data/<dataset>/
@@ -41,11 +48,48 @@ def pytest_configure(config):
         config.option.log_file_level = "INFO"
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """Add the Environment widget and failure categories to the Allure results."""
+    if os.getenv("PYTEST_XDIST_WORKER"):  # only the main process writes these
+        return
+    try:
+        ALLURE_DIR.mkdir(parents=True, exist_ok=True)
+        cfg = load_config(session.config.getoption("--env"))
+        props = {
+            "Environment": cfg["env"],
+            "Dataset": session.config.getoption("--dataset"),
+            "Base.URL": cfg["base_url"],
+            "Python": platform.python_version(),
+            "OS": platform.platform(),
+        }
+        (ALLURE_DIR / "environment.properties").write_text(
+            "\n".join(f"{k}={v}" for k, v in props.items()) + "\n", encoding="utf-8"
+        )
+        shutil.copy(ROOT / "config" / "allure" / "categories.json", ALLURE_DIR / "categories.json")
+        # Gives the Allure report its name (shown as the report title on the Overview page)
+        (ALLURE_DIR / "executor.json").write_text(
+            json.dumps({
+                "name": REPORT_NAME,
+                "type": "pytest",
+                "reportName": REPORT_NAME,
+                "buildName": f"{cfg['env']} / {session.config.getoption('--dataset')}",
+            }),
+            encoding="utf-8",
+        )
+    except Exception as exc:  # reporting extras must never fail the run
+        log.warning("Could not write Allure environment/categories: %s", exc)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_metadata(metadata, config):
     """Show environment and data set at the top of the HTML report."""
     metadata["Environment"] = config.getoption("--env")
     metadata["Dataset"] = config.getoption("--dataset")
+
+
+def pytest_html_report_title(report):
+    """Title of the simple pytest-html report."""
+    report.title = REPORT_NAME
 
 
 def pytest_generate_tests(metafunc):
@@ -56,6 +100,31 @@ def pytest_generate_tests(metafunc):
             rows = load_data(dataset, filename)
             ids = [str(row.get("case_id", i)) for i, row in enumerate(rows)]
             metafunc.parametrize(fixture_name, rows, ids=ids)
+
+
+FEATURES = {
+    "test_smoke": "Smoke checks",
+    "test_users": "Users",
+    "test_resources": "Resources",
+    "test_auth": "Authentication",
+    "test_data_driven": "Data-driven",
+}
+
+
+@pytest.fixture(autouse=True)
+def _allure_labels(request):
+    """Group tests in Allure by epic / feature and give each a severity derived from its markers."""
+    module = request.node.module.__name__.rsplit(".", 1)[-1]
+    marks = {m.name for m in request.node.iter_markers()}
+    allure.dynamic.epic("ReqRes API")
+    allure.dynamic.feature(FEATURES.get(module, module))
+    if "smoke" in marks:
+        severity = allure.severity_level.CRITICAL
+    elif "slow" in marks:
+        severity = allure.severity_level.MINOR
+    else:
+        severity = allure.severity_level.NORMAL
+    allure.dynamic.severity(severity)
 
 
 @pytest.fixture(autouse=True)

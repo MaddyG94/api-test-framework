@@ -1,0 +1,51 @@
+--- a/conftest.py
++++ b/conftest.py
+@@ -1,3 +1,4 @@
++import json
+ import logging
+ import os
+ import platform
+@@ -15,6 +16,7 @@
+ ROOT = Path(__file__).parent
+ LOG_DIR = ROOT / "reports" / "logs"
+ ALLURE_DIR = ROOT / "reports" / "allure-results"
++REPORT_NAME = os.getenv("REPORT_NAME", "Madhan.API.TestReport")
+ log = logging.getLogger("tests")
+ 
+ # fixture name used in a test  ->  data file inside data/<dataset>/
+@@ -64,6 +66,16 @@
+             "\n".join(f"{k}={v}" for k, v in props.items()) + "\n", encoding="utf-8"
+         )
+         shutil.copy(ROOT / "config" / "allure" / "categories.json", ALLURE_DIR / "categories.json")
++        # Gives the Allure report its name (shown as the report title on the Overview page)
++        (ALLURE_DIR / "executor.json").write_text(
++            json.dumps({
++                "name": REPORT_NAME,
++                "type": "pytest",
++                "reportName": REPORT_NAME,
++                "buildName": f"{cfg['env']} / {session.config.getoption('--dataset')}",
++            }),
++            encoding="utf-8",
++        )
+     except Exception as exc:  # reporting extras must never fail the run
+         log.warning("Could not write Allure environment/categories: %s", exc)
+ 
+@@ -75,6 +87,11 @@
+     metadata["Dataset"] = config.getoption("--dataset")
+ 
+ 
++def pytest_html_report_title(report):
++    """Title of the simple pytest-html report."""
++    report.title = REPORT_NAME
++
++
+ def pytest_generate_tests(metafunc):
+     """Parametrize any test that asks for a fixture listed in DATA_FILES."""
+     dataset = metafunc.config.getoption("--dataset")
+--- a/.env.example
++++ b/.env.example
+@@ -3,3 +3,4 @@
+ DATASET=default
+ # BASE_URL=https://reqres.in
+ # API_KEY=          # optional ReqRes project key (x-api-key); avoids the daily per-IP limit
++# REPORT_NAME=Madhan.API.TestReport   # title of the Allure and HTML reports

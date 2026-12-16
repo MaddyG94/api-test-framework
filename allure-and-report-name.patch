@@ -1,0 +1,426 @@
+diff --git a/.env.example b/.env.example
+index 9b5f4c6..3acf00f 100644
+--- a/.env.example
++++ b/.env.example
+@@ -3,3 +3,4 @@ TEST_ENV=dev
+ DATASET=default
+ # BASE_URL=https://reqres.in
+ # API_KEY=          # optional ReqRes project key (x-api-key); avoids the daily per-IP limit
++# REPORT_NAME=Madhan.API.TestReport   # title of the Allure and HTML reports
+diff --git a/.github/workflows/api-tests.yml b/.github/workflows/api-tests.yml
+index 3c71d67..00f914d 100644
+--- a/.github/workflows/api-tests.yml
++++ b/.github/workflows/api-tests.yml
+@@ -15,6 +15,9 @@ on:
+         description: "Data set folder under data/"
+         default: "default"
+ 
++permissions:
++  contents: read
++
+ jobs:
+   test:
+     runs-on: ubuntu-latest          # cloud-hosted runner
+@@ -45,3 +48,49 @@ jobs:
+         with:
+           name: reports-${{ matrix.marker }}
+           path: reports/
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: allure-results-${{ matrix.marker }}
++          path: reports/allure-results
++
++  # Merge the results of all jobs into one Allure report
++  report:
++    needs: test
++    if: always()
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/download-artifact@v4
++        with:
++          pattern: allure-results-*
++          merge-multiple: true
++          path: allure-results
++      - uses: actions/setup-java@v4          # Allure CLI needs Java
++        with:
++          distribution: temurin
++          java-version: "17"
++      - run: npm install -g allure-commandline
++      - run: allure generate allure-results --clean -o allure-report
++      - uses: actions/upload-artifact@v4     # download this and open index.html via `allure open`
++        with:
++          name: allure-report
++          path: allure-report
++      - uses: actions/upload-pages-artifact@v3   # optional hosted report (main branch only)
++        if: github.ref == 'refs/heads/main'
++        with:
++          path: allure-report
++
++  # Publishes the report to GitHub Pages. Enable first: repo Settings > Pages > Source = "GitHub Actions"
++  deploy-report:
++    needs: report
++    if: github.ref == 'refs/heads/main'
++    runs-on: ubuntu-latest
++    permissions:
++      pages: write
++      id-token: write
++    environment:
++      name: github-pages
++      url: ${{ steps.deployment.outputs.page_url }}
++    steps:
++      - id: deployment
++        uses: actions/deploy-pages@v4
+diff --git a/Jenkinsfile b/Jenkinsfile
+index ae9d101..0b7c721 100644
+--- a/Jenkinsfile
++++ b/Jenkinsfile
+@@ -48,6 +48,14 @@ pipeline {
+             // pytest-xdist workers don't stream live logs, so print them here (last 300 lines per file)
+             sh 'for f in reports/logs/*.log; do echo "===== $f ====="; tail -n 300 "$f"; done || true'
+             junit allowEmptyResults: true, testResults: 'reports/junit.xml'
++            // Allure report (needs the "Allure Jenkins Plugin" + an Allure Commandline tool in Global Tool Configuration)
++            allure([
++                includeProperties: false,
++                jdk: '',
++                properties: [],
++                reportBuildPolicy: 'ALWAYS',
++                results: [[path: 'reports/allure-results']]
++            ])
+             // Needs the "HTML Publisher" plugin
+             publishHTML(target: [
+                 reportDir: 'reports',
+diff --git a/config/allure/categories.json b/config/allure/categories.json
+new file mode 100644
+index 0000000..bb149aa
+--- /dev/null
++++ b/config/allure/categories.json
+@@ -0,0 +1,8 @@
++[
++  {"name": "Unexpected status code", "matchedStatuses": ["failed"], "messageRegex": "(?s).*Expected \\d+, got \\d+.*"},
++  {"name": "Response contract / schema mismatch", "matchedStatuses": ["failed"], "messageRegex": "(?s).*Schema validation failed.*"},
++  {"name": "Slow response", "matchedStatuses": ["failed"], "messageRegex": "(?s).*Response took.*"},
++  {"name": "Rate limited (429)", "matchedStatuses": ["failed", "broken"], "messageRegex": "(?s).*429.*"},
++  {"name": "Network / timeout", "matchedStatuses": ["broken"], "messageRegex": "(?s).*(Timeout|ConnectionError|Max retries).*"},
++  {"name": "Test code problems", "matchedStatuses": ["broken"]}
++]
+diff --git a/conftest.py b/conftest.py
+index 2aa6a88..16934c7 100644
+--- a/conftest.py
++++ b/conftest.py
+@@ -1,7 +1,11 @@
++import json
+ import logging
+ import os
++import platform
++import shutil
+ from pathlib import Path
+ 
++import allure
+ import pytest
+ 
+ from config.settings import load_config
+@@ -9,7 +13,10 @@ from core.api_client import APIClient
+ from services.reqres_services import AuthService, ResourcesService, UsersService
+ from utils.data_loader import load_data
+ 
+-LOG_DIR = Path(__file__).parent / "reports" / "logs"
++ROOT = Path(__file__).parent
++LOG_DIR = ROOT / "reports" / "logs"
++ALLURE_DIR = ROOT / "reports" / "allure-results"
++REPORT_NAME = os.getenv("REPORT_NAME", "Madhan.API.TestReport")
+ log = logging.getLogger("tests")
+ 
+ # fixture name used in a test  ->  data file inside data/<dataset>/
+@@ -41,6 +48,38 @@ def pytest_configure(config):
+         config.option.log_file_level = "INFO"
+ 
+ 
++def pytest_sessionfinish(session, exitstatus):
++    """Add the Environment widget and failure categories to the Allure results."""
++    if os.getenv("PYTEST_XDIST_WORKER"):  # only the main process writes these
++        return
++    try:
++        ALLURE_DIR.mkdir(parents=True, exist_ok=True)
++        cfg = load_config(session.config.getoption("--env"))
++        props = {
++            "Environment": cfg["env"],
++            "Dataset": session.config.getoption("--dataset"),
++            "Base.URL": cfg["base_url"],
++            "Python": platform.python_version(),
++            "OS": platform.platform(),
++        }
++        (ALLURE_DIR / "environment.properties").write_text(
++            "\n".join(f"{k}={v}" for k, v in props.items()) + "\n", encoding="utf-8"
++        )
++        shutil.copy(ROOT / "config" / "allure" / "categories.json", ALLURE_DIR / "categories.json")
++        # Gives the Allure report its name (shown as the report title on the Overview page)
++        (ALLURE_DIR / "executor.json").write_text(
++            json.dumps({
++                "name": REPORT_NAME,
++                "type": "pytest",
++                "reportName": REPORT_NAME,
++                "buildName": f"{cfg['env']} / {session.config.getoption('--dataset')}",
++            }),
++            encoding="utf-8",
++        )
++    except Exception as exc:  # reporting extras must never fail the run
++        log.warning("Could not write Allure environment/categories: %s", exc)
++
++
+ @pytest.hookimpl(optionalhook=True)
+ def pytest_metadata(metadata, config):
+     """Show environment and data set at the top of the HTML report."""
+@@ -48,6 +87,11 @@ def pytest_metadata(metadata, config):
+     metadata["Dataset"] = config.getoption("--dataset")
+ 
+ 
++def pytest_html_report_title(report):
++    """Title of the simple pytest-html report."""
++    report.title = REPORT_NAME
++
++
+ def pytest_generate_tests(metafunc):
+     """Parametrize any test that asks for a fixture listed in DATA_FILES."""
+     dataset = metafunc.config.getoption("--dataset")
+@@ -58,6 +102,31 @@ def pytest_generate_tests(metafunc):
+             metafunc.parametrize(fixture_name, rows, ids=ids)
+ 
+ 
++FEATURES = {
++    "test_smoke": "Smoke checks",
++    "test_users": "Users",
++    "test_resources": "Resources",
++    "test_auth": "Authentication",
++    "test_data_driven": "Data-driven",
++}
++
++
++@pytest.fixture(autouse=True)
++def _allure_labels(request):
++    """Group tests in Allure by epic / feature and give each a severity derived from its markers."""
++    module = request.node.module.__name__.rsplit(".", 1)[-1]
++    marks = {m.name for m in request.node.iter_markers()}
++    allure.dynamic.epic("ReqRes API")
++    allure.dynamic.feature(FEATURES.get(module, module))
++    if "smoke" in marks:
++        severity = allure.severity_level.CRITICAL
++    elif "slow" in marks:
++        severity = allure.severity_level.MINOR
++    else:
++        severity = allure.severity_level.NORMAL
++    allure.dynamic.severity(severity)
++
++
+ @pytest.fixture(autouse=True)
+ def _log_test_boundaries(request):
+     log.info("START %s", request.node.nodeid)
+diff --git a/core/api_client.py b/core/api_client.py
+index 27a8fbe..ca93b8a 100644
+--- a/core/api_client.py
++++ b/core/api_client.py
+@@ -3,6 +3,7 @@ import logging
+ import uuid
+ from urllib.parse import urljoin
+ 
++import allure
+ import requests
+ from requests.adapters import HTTPAdapter
+ from urllib3.util.retry import Retry
+@@ -22,8 +23,26 @@ def _short(value) -> str:
+     return text if len(text) <= MAX_BODY_LOG else text[:MAX_BODY_LOG] + f"... [{len(text)} chars]"
+ 
+ 
++def _curl(prepared) -> str:
++    """Re-runnable cURL for the request that was sent (secrets masked)."""
++    parts = [f"curl -X {prepared.method} '{prepared.url}'"]
++    for key, value in _mask(prepared.headers).items():
++        parts.append(f"-H '{key}: {value}'")
++    if prepared.body:
++        body = prepared.body.decode("utf-8", "replace") if isinstance(prepared.body, bytes) else prepared.body
++        parts.append("-d '" + body.replace("'", "'\\''") + "'")
++    return " \\\n  ".join(parts)
++
++
++def _attach(content: str, name: str, kind=allure.attachment_type.TEXT):
++    try:
++        allure.attach(content, name=name, attachment_type=kind)
++    except Exception:  # reporting must never break a test
++        logger.debug("Could not attach %s to the Allure report", name)
++
++
+ class APIClient:
+-    """requests.Session wrapper: base URL, auth, retries, timeouts and request/response logging."""
++    """requests.Session wrapper: base URL, auth, retries, timeouts, logging and Allure reporting."""
+ 
+     def __init__(self, base_url: str, timeout: int = 10, token: str = "", api_key: str = ""):
+         self.base_url = base_url.rstrip("/") + "/"
+@@ -53,29 +72,38 @@ class APIClient:
+         kwargs.setdefault("timeout", self.timeout)
+         req_id = uuid.uuid4().hex[:8]
+ 
+-        logger.info("[%s] --> %s %s", req_id, method, url)
+-        if kwargs.get("params"):
+-            logger.info("[%s]     params  : %s", req_id, kwargs["params"])
+-        if kwargs.get("headers"):
+-            logger.info("[%s]     headers : %s", req_id, _mask(kwargs["headers"]))
+-        for key in ("json", "data"):
+-            if kwargs.get(key) is not None:
+-                logger.info("[%s]     body    : %s", req_id, _short(kwargs[key]))
+-
+-        try:
+-            response = self.session.request(method, url, **kwargs)
+-        except requests.RequestException as exc:
+-            logger.error("[%s] !!! %s %s failed: %s", req_id, method, url, exc)
+-            raise
+-
+-        logger.info(
+-            "[%s] <-- %s %s in %.0f ms (%d bytes)",
+-            req_id, response.status_code, response.reason,
+-            response.elapsed.total_seconds() * 1000, len(response.content),
+-        )
+-        logger.debug("[%s]     response headers: %s", req_id, _mask(response.headers))
+-        logger.info("[%s]     response body   : %s", req_id, _short(response.text))
+-        return response
++        with allure.step(f"{method} {endpoint}"):
++            logger.info("[%s] --> %s %s", req_id, method, url)
++            if kwargs.get("params"):
++                logger.info("[%s]     params  : %s", req_id, kwargs["params"])
++            if kwargs.get("headers"):
++                logger.info("[%s]     headers : %s", req_id, _mask(kwargs["headers"]))
++            for key in ("json", "data"):
++                if kwargs.get(key) is not None:
++                    logger.info("[%s]     body    : %s", req_id, _short(kwargs[key]))
++
++            try:
++                response = self.session.request(method, url, **kwargs)
++            except requests.RequestException as exc:
++                logger.error("[%s] !!! %s %s failed: %s", req_id, method, url, exc)
++                _attach(f"{method} {url}\n\n{exc!r}", "Request failed")
++                raise
++
++            elapsed_ms = response.elapsed.total_seconds() * 1000
++            logger.info(
++                "[%s] <-- %s %s in %.0f ms (%d bytes)",
++                req_id, response.status_code, response.reason, elapsed_ms, len(response.content),
++            )
++            logger.debug("[%s]     response headers: %s", req_id, _mask(response.headers))
++            logger.info("[%s]     response body   : %s", req_id, _short(response.text))
++
++            _attach(_curl(response.request), "Request (cURL)")
++            try:
++                body, kind = json.dumps(response.json(), indent=2), allure.attachment_type.JSON
++            except ValueError:
++                body, kind = response.text or "(empty body)", allure.attachment_type.TEXT
++            _attach(body, f"Response {response.status_code} {response.reason} ({elapsed_ms:.0f} ms)", kind)
++            return response
+ 
+     def get(self, endpoint, **kwargs):
+         return self.request("GET", endpoint, **kwargs)
+diff --git a/core/assertions.py b/core/assertions.py
+index afffd1d..c4870ad 100644
+--- a/core/assertions.py
++++ b/core/assertions.py
+@@ -1,50 +1,58 @@
++import allure
+ from jsonschema import ValidationError, validate
+ 
+ 
+ def assert_status(response, expected: int):
+-    assert response.status_code == expected, (
+-        f"Expected {expected}, got {response.status_code} for "
+-        f"{response.request.method} {response.url}. Body: {response.text[:500]}"
+-    )
++    with allure.step(f"Assert status code is {expected}"):
++        assert response.status_code == expected, (
++            f"Expected {expected}, got {response.status_code} for "
++            f"{response.request.method} {response.url}. Body: {response.text[:500]}"
++        )
+ 
+ 
+ def assert_schema(data, schema: dict):
+-    try:
+-        validate(instance=data, schema=schema)
+-    except ValidationError as exc:
+-        raise AssertionError(f"Schema validation failed: {exc.message}") from exc
++    with allure.step("Assert response matches JSON schema"):
++        try:
++            validate(instance=data, schema=schema)
++        except ValidationError as exc:
++            raise AssertionError(f"Schema validation failed: {exc.message}") from exc
+ 
+ 
+ def assert_response_time(response, max_seconds: float):
+-    elapsed = response.elapsed.total_seconds()
+-    assert elapsed <= max_seconds, f"Response took {elapsed:.2f}s (limit {max_seconds}s)"
++    with allure.step(f"Assert response time <= {max_seconds}s"):
++        elapsed = response.elapsed.total_seconds()
++        assert elapsed <= max_seconds, f"Response took {elapsed:.2f}s (limit {max_seconds}s)"
+ 
+ 
+ def assert_header(response, name: str, contains: str | None = None):
+     """Header present (case-insensitive); optionally check its value contains a string."""
+-    assert name in response.headers, f"Header '{name}' missing. Got: {list(response.headers)}"
+-    if contains is not None:
+-        assert contains in response.headers[name], (
+-            f"Header '{name}' is '{response.headers[name]}', expected it to contain '{contains}'"
+-        )
++    with allure.step(f"Assert header '{name}'" + (f" contains '{contains}'" if contains else " is present")):
++        assert name in response.headers, f"Header '{name}' missing. Got: {list(response.headers)}"
++        if contains is not None:
++            assert contains in response.headers[name], (
++                f"Header '{name}' is '{response.headers[name]}', expected it to contain '{contains}'"
++            )
+ 
+ 
+ def assert_one_of(value, allowed):
+-    assert value in allowed, f"{value!r} not in {list(allowed)!r}"
++    with allure.step(f"Assert {value!r} is one of {list(allowed)!r}"):
++        assert value in allowed, f"{value!r} not in {list(allowed)!r}"
+ 
+ 
+ def assert_json_contains(actual: dict, expected: dict):
+     """Postman's `to.deep.include`: every expected key/value must be present in actual."""
+-    for key, value in expected.items():
+-        assert key in actual, f"Key '{key}' missing from response"
+-        assert actual[key] == value, f"'{key}': expected {value!r}, got {actual[key]!r}"
++    with allure.step(f"Assert response contains {list(expected)}"):
++        for key, value in expected.items():
++            assert key in actual, f"Key '{key}' missing from response"
++            assert actual[key] == value, f"'{key}': expected {value!r}, got {actual[key]!r}"
+ 
+ 
+ def assert_iso_timestamp(value):
+     """createdAt / updatedAt must be ISO-8601, e.g. 2026-12-14T10:15:30.123Z."""
+     from datetime import datetime
+ 
+-    try:
+-        datetime.fromisoformat(value.replace("Z", "+00:00"))
+-    except (ValueError, AttributeError) as exc:
+-        raise AssertionError(f"Not an ISO-8601 timestamp: {value!r}") from exc
++    with allure.step("Assert value is an ISO-8601 timestamp"):
++        try:
++            datetime.fromisoformat(value.replace("Z", "+00:00"))
++        except (ValueError, AttributeError) as exc:
++            raise AssertionError(f"Not an ISO-8601 timestamp: {value!r}") from exc
+diff --git a/pytest.ini b/pytest.ini
+index 7ad89f1..ed29f58 100644
+--- a/pytest.ini
++++ b/pytest.ini
+@@ -1,6 +1,6 @@
+ [pytest]
+ testpaths = tests
+-addopts = -ra --strict-markers --html=reports/report.html --self-contained-html --junitxml=reports/junit.xml
++addopts = -ra --strict-markers --html=reports/report.html --self-contained-html --junitxml=reports/junit.xml --alluredir=reports/allure-results --clean-alluredir
+ markers =
+     smoke: fast health-check tests, run on every commit
+     sanity: quick checks of key business flows
+diff --git a/requirements.txt b/requirements.txt
+index d4b7534..85ec9d5 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -6,3 +6,4 @@ pytest-rerunfailures>=14.0
+ jsonschema>=4.21
+ PyYAML>=6.0
+ python-dotenv>=1.0
++allure-pytest>=2.13
