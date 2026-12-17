@@ -15,7 +15,7 @@ pipeline {
         DATASET  = "${params.DATASET}"
         WORKERS  = "${params.WORKERS}"
         PATH     = "/opt/homebrew/bin:/usr/local/bin:${env.PATH}"   // makes Homebrew tools visible on macOS
-        // API_KEY = credentials('reqres-api-key')                  // optional, see step 5
+        API_KEY = credentials('reqres-api-key')                  // optional, see step 5
     }
 
     options {
